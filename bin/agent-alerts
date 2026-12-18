@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Notification actions start outside the terminal's login environment.
+export PREFIX=/data/data/com.termux/files/usr
+export HOME=/data/data/com.termux/files/home
+export PATH="$HOME/.local/bin:$PREFIX/bin:$PATH"
+umask 077
+exec "$PREFIX/bin/python3" "$HOME/.local/lib/agy-notify-worker.py" control "$@"

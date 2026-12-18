@@ -1,0 +1,18 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Keep notification settings outside Codex's install. Check the override once
+# after each binary update, without ever running the user's prompt twice.
+codex_bin=/data/data/com.termux/files/usr/bin/codex
+hook="$HOME/.local/bin/agy-notify"
+flag="notify=[\"$hook\",\"codex\"]"
+stamp="$HOME/.cache/agy-notify/codex-checked"
+if [[ -x "$hook" ]]; then
+  if [[ ! -f "$stamp" || "$codex_bin" -nt "$stamp" || "$0" -nt "$stamp" ]]; then
+    if ! "$codex_bin" -c "$flag" features list >/dev/null 2>&1; then
+      echo 'Codex alert check failed. Starting normally. Run agent-alerts check.' >&2
+      exec "$codex_bin" "$@"
+    fi
+    mkdir -p "$HOME/.cache/agy-notify" && touch "$stamp"
+  fi
+  exec "$codex_bin" -c "$flag" "$@"
+fi
+exec "$codex_bin" "$@"

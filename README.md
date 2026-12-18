@@ -1,0 +1,103 @@
+# Termux Agent Alerts
+
+[![Tests](https://github.com/rohitsinghcoder/termux-agent-alerts/actions/workflows/test.yml/badge.svg)](https://github.com/rohitsinghcoder/termux-agent-alerts/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/rohitsinghcoder/termux-agent-alerts)](https://github.com/rohitsinghcoder/termux-agent-alerts/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Get an Android notification when **Antigravity, Codex CLI or Claude Code** finishes a turn in Termux. Switch apps or lock the phone while the agent works. Keep watching Termux and the alerts stay quiet.
+
+> **Antigravity · Done · 2m 42s**<br>
+> All 14 tests passed. The release build is ready.<br>
+> Mobile dashboard
+>
+> `Open Termux`　 `Mute chat 30m`
+
+Each chat has one notification. A result replaces a pending question, repeated events are filtered, and each chat has its own 30-minute mute. Sound and vibration follow your Android channel settings.
+
+## Supported events
+
+| CLI | Alerts | Time shown | Integration |
+| --- | --- | --- | --- |
+| Antigravity (`agy`) | Done, question, error | When timed | `PreInvocation`, `PreToolUse` for `ask_question`, `Stop` |
+| Codex (`codex`) | Done | No start event | [External notify command](https://developers.openai.com/codex/config-advanced/#notifications) |
+| Claude Code (`claude`) | Done, failure | When timed | [UserPromptSubmit, Stop and StopFailure](https://code.claude.com/docs/en/hooks) |
+
+Antigravity skips manual cancellations and waits for an idle completion. Timed completions under five seconds are quiet by default. Codex sends its final reply without a start time.
+
+## Install on Android
+
+Use a standard `com.termux` installation, Android 8 or later, and a compatible [Termux:API companion app](https://github.com/termux/termux-api). Install Termux and the companion from the same distribution source. Allow notifications for Termux:API. Install your preferred CLI separately.
+
+```sh
+pkg install git python termux-api jq procps
+git clone https://github.com/rohitsinghcoder/termux-agent-alerts.git
+cd termux-agent-alerts
+python3 install.py --dry-run
+python3 install.py
+```
+
+For just one CLI, replace the last command with `python3 install.py --agents agy`. You can also combine names such as `--agents codex claude`.
+
+**Open a new Termux session**, then run these commands.
+
+```sh
+agent-alerts check
+agent-alerts preview
+```
+
+The preview sends one sample even when Termux is visible. To test a real completion, start a longer task and switch to another app. The check examines all three integrations, so an intentionally skipped CLI may show `CHECK`.
+
+## Day-to-day controls
+
+| Command or action | Effect |
+| --- | --- |
+| Tap a notification | Open Termux and select the saved tmux pane when available |
+| **Mute chat 30m** | Silence only that chat for half an hour |
+| `agent-alerts mute` | Pause all three agents |
+| `agent-alerts unmute` | Clear global and per-chat mutes, including the old AGY mute |
+| `agent-alerts check` | Inspect hook settings, the Codex launch option and foreground detection |
+| `agent-alerts preview` | Send a sample to the Android channel |
+
+To tune timing, export `AGY_NOTIFY_MIN_SEC=0` to include short timed turns or `AGY_NOTIFY_COOLDOWN_SEC=5` to extend duplicate filtering from three seconds to five. Launch the CLI from that shell.
+
+## What changes on the phone
+
+- The installer writes scripts under `~/.local/bin` and `~/.local/lib` and creates the `agy_alerts` notification channel.
+- Antigravity uses `~/.gemini/config/hooks.json`. Claude Code uses `~/.claude/settings.json`. Existing unrelated hooks are preserved.
+- The installer adds the local bin directory to `.bashrc`, `.profile` and `.zshrc` where needed. For Codex it adds a `codex` alias that calls `codex-alerts`. This takes precedence over an earlier alias. The wrapper expects `$PREFIX/bin/codex` and probes its notification option after binary updates. If that probe fails, it starts Codex normally with a warning. Calling the binary directly bypasses alerts.
+- Original files are backed up privately under `~/.local/state/termux-agent-alerts/before/`. These backups may contain sensitive settings. Keep them off GitHub.
+
+### Privacy and device behavior
+
+The worker formats replies locally. It uses the Antigravity transcript and title database or the reply supplied by Codex or Claude Code. The scripts do not send conversation data to a remote service. **Reply text and project names can appear on the lock screen.** Adjust Android's notification privacy settings to suit your phone.
+
+The cache at `~/.cache/agy-notify/` contains timing files, chat identifiers, working directories and tap targets. The foreground helper queries Android screen, keyguard and process state using reflection. On some Android builds those calls may be restricted. If visibility is unknown the worker can still send an alert. Any visible, unlocked Termux pane suppresses normal alerts.
+
+Tap handling can switch attached tmux clients to the saved pane. For a closed Antigravity session it can resume the chat if no other `agy` process is running. Outside tmux, Codex and Claude Code open the current Termux terminal. Android may require permission for Termux to display over other apps.
+
+## Updates and removal
+
+From the cloned repository, pull updates and repeat the original install command with the same agent selection.
+
+```sh
+git pull --ff-only
+python3 install.py
+agent-alerts check
+```
+
+Run `python3 install.py --uninstall --dry-run` to review removal, then `python3 install.py --uninstall` to restore the backed-up files. If a managed file has been edited, removal stops so you can compare it with the backup and preserve your changes. The cache and Android channel remain. Uninstall before changing the selected agents.
+
+## Development
+
+The small Android helper is included so installation needs no Java toolchain. To rebuild it, use JDK 21 and Android SDK Build Tools 36.0.0. Set `ANDROID_HOME` to the SDK directory or `D8_JAR` to the path of `lib/d8.jar`.
+
+```sh
+bash android/build.sh
+python3 -m unittest discover -s tests -v
+```
+
+The offline tests use temporary files, simulated CLI events and a notification recorder. They require Bash and Python 3.10+ on a system with `fork`. See the [changelog](CHANGELOG.md) for device coverage.
+
+For a compatibility report, [open an issue](https://github.com/rohitsinghcoder/termux-agent-alerts/issues) with your Android version, CLI version and the relevant `agent-alerts check` lines. Remove chat IDs, private paths, prompts and credentials before sharing logs.
+
+[MIT License](LICENSE) · Independent community project by [Rohit Singh](https://github.com/rohitsinghcoder).

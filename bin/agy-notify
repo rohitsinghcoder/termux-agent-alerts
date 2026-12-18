@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Antigravity and Claude read stdin. Codex appends one JSON argument.
+# Keep the hook response neutral even if Termux:API is unavailable.
+umask 077
+/data/data/com.termux/files/usr/bin/python3 "$HOME/.local/lib/agy-notify-worker.py" hook "$@" >/dev/null 2>&1
+if [[ ${1:-} == "" ]]; then printf '{}\n'; fi
+exit 0

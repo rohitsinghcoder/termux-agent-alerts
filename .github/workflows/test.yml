@@ -1,0 +1,22 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check shell scripts and Java source
+        run: |
+          for script in bin/* android/build.sh; do bash -n "$script"; done
+          mkdir -p build
+          javac --release 8 -d build android/TermuxState.java
+      - name: Test hooks and installer with simulated events
+        run: python3 -m unittest discover -s tests -v

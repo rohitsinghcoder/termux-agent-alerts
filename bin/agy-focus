@@ -1,0 +1,120 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Focuses Termux (and the exact tmux pane or agy chat) when tapping an agent notification.
+
+export HOME="/data/data/com.termux/files/home"
+export PREFIX="/data/data/com.termux/files/usr"
+export PATH="$PREFIX/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+export TMPDIR="$PREFIX/tmp"
+export TMUX_TMPDIR="$PREFIX/var/run"
+
+AM="$PREFIX/bin/am"
+JQ="$PREFIX/bin/jq"
+TMUX_BIN="$PREFIX/bin/tmux"
+CACHE_DIR="$HOME/.cache/agy-notify"
+LOG_FILE="$CACHE_DIR/focus.log"
+
+nid="${1:-agy-done}"
+[[ $nid =~ ^[a-zA-Z0-9_-]+$ ]] || exit 0
+tmux_target="${2:-}"
+conv_id=""
+cwd=""
+agy_pid=""
+
+mkdir -p "$CACHE_DIR" 2>/dev/null || true
+
+# Load saved metadata for this notification if available
+meta_file="$CACHE_DIR/notif-${nid}.json"
+if [ -f "$meta_file" ] && [ -x "$JQ" ]; then
+  mapfile -t m < <("$JQ" -r '
+    (.tmux_target // ""),
+    (.conv_id // ""),
+    (.cwd // ""),
+    (.agy_pid // "")
+  ' "$meta_file" 2>/dev/null)
+  [ -z "$tmux_target" ] && tmux_target="${m[0]:-}"
+  conv_id="${m[1]:-}"
+  cwd="${m[2]:-}"
+  agy_pid="${m[3]:-}"
+fi
+
+log_line() {
+  printf '%s %s\n' "$(date '+%H:%M:%S')" "$1" >> "$LOG_FILE" 2>/dev/null || true
+  if [ -f "$LOG_FILE" ]; then
+    tail -n 40 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null && mv -f "${LOG_FILE}.tmp" "$LOG_FILE" 2>/dev/null || true
+  fi
+}
+
+log_line "tap nid=$nid tmux=${tmux_target:-none} conv=${conv_id:0:8} pid=${agy_pid:-none}"
+
+tmux_handled=0
+
+# 1. If chat is running inside tmux, switch every attached client to that exact pane
+if [ -n "$tmux_target" ] && [ -x "$TMUX_BIN" ]; then
+  tmux_sess="$("$TMUX_BIN" display-message -p -t "$tmux_target" '#{session_name}' 2>/dev/null)"
+  if [ -n "$tmux_sess" ]; then
+    clients="$("$TMUX_BIN" list-clients -F '#{client_tty}' 2>/dev/null || true)"
+    if [ -n "$clients" ]; then
+      while IFS= read -r c; do
+        [ -n "$c" ] && "$TMUX_BIN" switch-client -c "$c" -t "$tmux_target" 2>/dev/null || true
+      done <<< "$clients"
+      "$TMUX_BIN" select-window -t "$tmux_target" 2>/dev/null || true
+      "$TMUX_BIN" select-pane -t "$tmux_target" 2>/dev/null || true
+      tmux_handled=1
+    else
+      # Tmux session is detached: attach in a foreground Termux session
+      "$TMUX_BIN" select-window -t "$tmux_target" 2>/dev/null || true
+      "$TMUX_BIN" select-pane -t "$tmux_target" 2>/dev/null || true
+      "$AM" startservice --user 0 \
+        -n com.termux/.app.TermuxService \
+        -a com.termux.service_execute \
+        -d "file://$TMUX_BIN" \
+        --esa com.termux.execute.arguments "attach-session,-t,$tmux_sess" \
+        --ez com.termux.execute.background false >/dev/null 2>&1 || true
+      tmux_handled=1
+    fi
+  fi
+fi
+
+# 2. If not in tmux and that agy process is no longer running (and no agy is open), resume that exact chat
+agy_alive=0
+if [ -n "$agy_pid" ] && kill -0 "$agy_pid" 2>/dev/null; then
+  agy_alive=1
+elif pgrep -x agy >/dev/null 2>&1; then
+  agy_alive=1
+fi
+
+if [[ "$nid" == agy-* && "$conv_id" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$tmux_handled" -eq 0 ] && [ "$agy_alive" -eq 0 ] && [ -n "$conv_id" ] && [ -x "$HOME/.local/bin/agy" ]; then
+  log_line "resuming closed chat conv=${conv_id:0:8}"
+  "$AM" startservice --user 0 \
+    -n com.termux/.app.TermuxService \
+    -a com.termux.service_execute \
+    -d "file://$HOME/.local/bin/agy" \
+    --esa com.termux.execute.arguments "-r,$conv_id" \
+    --es com.termux.execute.workdir "${cwd:-$HOME}" \
+    --ez com.termux.execute.background false >/dev/null 2>&1 || true
+fi
+
+# 3. Bring Termux foreground activity to the front (requires "Display over other apps" on Android 10+)
+am_out="$("$AM" start --check-draw-over-apps-permission --user 0 \
+  -a android.intent.action.MAIN \
+  -c android.intent.category.LAUNCHER \
+  --activity-reorder-to-front \
+  -n com.termux/.app.TermuxActivity 2>&1)"
+am_rc=$?
+
+if [ "$am_rc" -ne 0 ]; then
+  log_line "am_err rc=$am_rc msg=$(printf '%s' "$am_out" | head -n 1)"
+  # Fallback attempt without pre-check
+  "$AM" start --user 0 \
+    -a android.intent.action.MAIN \
+    -c android.intent.category.LAUNCHER \
+    --activity-reorder-to-front \
+    -n com.termux/.app.TermuxActivity >/dev/null 2>&1 || true
+  if printf '%s' "$am_out" | grep -qi "Display over other apps"; then
+    "$PREFIX/bin/termux-toast" "Grant Termux 'Display over other apps' in Android Settings" >/dev/null 2>&1 || true
+  fi
+fi
+
+# 4. Dismiss the tapped notification
+"$PREFIX/bin/termux-notification-remove" "$nid" >/dev/null 2>&1 || true
+exit 0
