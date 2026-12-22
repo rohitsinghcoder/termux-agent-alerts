@@ -180,6 +180,14 @@ attached_ttys=""
 # 1. If chat is running inside tmux, switch every attached client to that exact pane (supporting custom sockets)
 if [ -n "$tmux_target" ] && [ -x "$TMUX_BIN" ]; then
   tmux_sess="$("${tmux_cmd[@]}" display-message -p -t "$tmux_target" '#{session_name}' 2>/dev/null || true)"
+  if [[ "$nid" == codex-* && "$tmux_sess" == "codex" && ( "$tmux_socket" == */phone-agents || "$tmux_socket" == */termux-agent-sessions ) ]]; then
+    # Managed Codex host is a headless stdio server; open ChatGPT instead of its log pane.
+    log_line "opening chatgpt for managed codex host"
+    "$AM" start --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+      --activity-reorder-to-front -n com.openai.chatgpt/.MainActivity >/dev/null 2>&1 || true
+    "$PREFIX/bin/termux-notification-remove" "$nid" >/dev/null 2>&1 || true
+    exit 0
+  fi
   if [ -n "$tmux_sess" ]; then
     sync_agy_pane "$tmux_target" "$conv_id"
     clients="$("${tmux_cmd[@]}" list-clients -t "$tmux_sess" -F '#{client_tty}' 2>/dev/null || true)"
