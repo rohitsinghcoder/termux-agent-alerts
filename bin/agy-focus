@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Focuses Termux (and the exact tmux pane or agy chat) when tapping an agent notification.
+# Focuses Termux (and the exact tmux pane, Termux tab, or agy chat) when tapping an agent notification.
 
 export HOME="/data/data/com.termux/files/home"
 export PREFIX="/data/data/com.termux/files/usr"
@@ -9,13 +9,16 @@ export TMUX_TMPDIR="$PREFIX/var/run"
 
 AM="$PREFIX/bin/am"
 JQ="$PREFIX/bin/jq"
+PYTHON="$PREFIX/bin/python3"
 TMUX_BIN="$PREFIX/bin/tmux"
 CACHE_DIR="$HOME/.cache/agy-notify"
 LOG_FILE="$CACHE_DIR/focus.log"
+PHONE_AGENTS="$HOME/PhoneAgents"
 
 nid="${1:-agy-done}"
 [[ $nid =~ ^[a-zA-Z0-9_-]+$ ]] || exit 0
 tmux_target="${2:-}"
+tmux_socket=""
 conv_id=""
 cwd=""
 agy_pid=""
@@ -29,12 +32,14 @@ if [ -f "$meta_file" ] && [ -x "$JQ" ]; then
     (.tmux_target // ""),
     (.conv_id // ""),
     (.cwd // ""),
-    (.agy_pid // "")
+    (.agy_pid // ""),
+    (.tmux_socket // "")
   ' "$meta_file" 2>/dev/null)
   [ -z "$tmux_target" ] && tmux_target="${m[0]:-}"
   conv_id="${m[1]:-}"
   cwd="${m[2]:-}"
   agy_pid="${m[3]:-}"
+  tmux_socket="${m[4]:-}"
 fi
 
 log_line() {
@@ -44,31 +49,162 @@ log_line() {
   fi
 }
 
-log_line "tap nid=$nid tmux=${tmux_target:-none} conv=${conv_id:0:8} pid=${agy_pid:-none}"
+log_line "tap nid=$nid tmux=${tmux_target:-none} sock=${tmux_socket:+set} conv=${conv_id:0:8} pid=${agy_pid:-none}"
+
+tmux_cmd=("$TMUX_BIN")
+if [ -n "$tmux_socket" ] && [ -S "$tmux_socket" ]; then
+  tmux_cmd=("$TMUX_BIN" -S "$tmux_socket")
+fi
+
+# Switch an idle Antigravity TUI pane directly to the notification's exact conversation
+sync_agy_pane() {
+  local target="$1" cid="$2"
+  [[ "$nid" == agy-* && "$cid" =~ ^[0-9a-fA-F-]{8,64}$ && -x "$PYTHON" ]] || return 0
+  local mode
+  mode="$("${tmux_cmd[@]}" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null || true)"
+  [ "$mode" = "0" ] || return 0
+  local pane_pid pane_text
+  pane_pid="$("${tmux_cmd[@]}" display-message -p -t "$target" '#{pane_pid}' 2>/dev/null || true)"
+  pane_text="$("${tmux_cmd[@]}" capture-pane -p -t "$target" 2>/dev/null || true)"
+  "$PYTHON" - "$pane_pid" "$cid" "$HOME" <<'PY' <<< "$pane_text" || return 0
+import os, re, sys
+from pathlib import Path
+
+pane_pid, cid, home = sys.argv[1], sys.argv[2], sys.argv[3]
+pane = sys.stdin.read()
+
+# Skip if the TUI is already on this conversation
+if pane_pid.isdigit():
+    ppid_target = int(pane_pid)
+    agy_proc = None
+    for item in Path('/proc').iterdir():
+        if not item.name.isdigit():
+            continue
+        try:
+            raw = (item / 'stat').read_text()
+            title, fields = raw.rsplit(')', 1)
+            comm = title.split('(', 1)[1]
+            ppid = int(fields.split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if comm == 'agy' and (ppid == ppid_target or int(item.name) == ppid_target):
+            agy_proc = item.name
+            if ppid == ppid_target:
+                break
+    if agy_proc:
+        pres = Path(home) / '.gemini/antigravity-cli/presence'
+        try:
+            for fd in (Path('/proc') / agy_proc / 'fd').iterdir():
+                try:
+                    dest = Path(os.readlink(fd))
+                except OSError:
+                    continue
+                if dest.parent == pres and dest.stem == cid:
+                    sys.exit(1)
+        except OSError:
+            pass
+
+lines = [ln.rstrip() for ln in pane.splitlines() if ln.strip()]
+if len(lines) < 4:
+    sys.exit(1)
+tail = '\n'.join(lines[-12:])
+if re.search(r'(?i)(trust (this|the) (folder|directory)|sign in with google|allow once|deny|\[y/n\]|select conversation)', tail):
+    sys.exit(1)
+footer = lines[-1].lower()
+ok = (
+    bool(re.fullmatch(r'─{10,}', lines[-4]))
+    and bool(re.fullmatch(r'>\s*', lines[-3]))
+    and bool(re.fullmatch(r'─{10,}', lines[-2]))
+    and ('shortcuts' in footer or 'esc to cancel' in footer)
+)
+sys.exit(0 if ok else 1)
+PY
+  if [ "$?" -eq 0 ]; then
+    "${tmux_cmd[@]}" send-keys -t "$target" -l "/resume $cid" 2>/dev/null || true
+    "${tmux_cmd[@]}" send-keys -t "$target" Enter 2>/dev/null || true
+    log_line "synced agy pane conv=${cid:0:8}"
+  fi
+}
+
+# Resolve matching Termux tab key via PhoneAgents' terminals.py if installed
+find_tab_key() {
+  local want_ttys="$1" want_agent="$2" want_cwd="$3"
+  [ -f "$PHONE_AGENTS/terminals.py" ] && [ -x "$PYTHON" ] || return 0
+  "$PYTHON" - "$PHONE_AGENTS" "$want_ttys" "$want_agent" "$want_cwd" <<'PY' 2>/dev/null || true
+import os, sys
+from pathlib import Path
+
+pa, want_ttys, want_agent, want_cwd = sys.argv[1:5]
+sys.path.insert(0, pa)
+import terminals
+
+# Ensure TERMUX_APP_PID is available even when invoked via Termux:API broadcast
+if not os.getenv('TERMUX_APP_PID'):
+    for item in Path('/proc').iterdir():
+        if not item.name.isdigit():
+            continue
+        try:
+            cmd = (item / 'cmdline').read_bytes().split(b'\0', 1)[0]
+            if cmd == b'com.termux':
+                os.environ['TERMUX_APP_PID'] = item.name
+                break
+        except OSError:
+            continue
+
+tabs = terminals.tabs()
+tty_set = {t for t in want_ttys.splitlines() if t}
+if tty_set:
+    for row in tabs:
+        if row['tty'] in tty_set:
+            print(row['key'])
+            sys.exit(0)
+
+labels = {'codex': 'Codex CLI', 'claude': 'Claude Code', 'agy': 'Antigravity'}
+label = labels.get(want_agent, '')
+if label:
+    want_folder = '~' if want_cwd == str(Path.home()) else (Path(want_cwd).name if want_cwd else '')
+    matches = [row for row in tabs if row['title'] == label]
+    for row in matches:
+        if want_folder and row['folder'] == want_folder:
+            print(row['key'])
+            sys.exit(0)
+    if matches:
+        print(matches[0]['key'])
+PY
+}
 
 tmux_handled=0
+target_tab_key=""
+attached_ttys=""
 
-# 1. If chat is running inside tmux, switch every attached client to that exact pane
+# 1. If chat is running inside tmux, switch every attached client to that exact pane (supporting custom sockets)
 if [ -n "$tmux_target" ] && [ -x "$TMUX_BIN" ]; then
-  tmux_sess="$("$TMUX_BIN" display-message -p -t "$tmux_target" '#{session_name}' 2>/dev/null)"
+  tmux_sess="$("${tmux_cmd[@]}" display-message -p -t "$tmux_target" '#{session_name}' 2>/dev/null || true)"
   if [ -n "$tmux_sess" ]; then
-    clients="$("$TMUX_BIN" list-clients -F '#{client_tty}' 2>/dev/null || true)"
+    sync_agy_pane "$tmux_target" "$conv_id"
+    clients="$("${tmux_cmd[@]}" list-clients -t "$tmux_sess" -F '#{client_tty}' 2>/dev/null || true)"
+    [ -z "$clients" ] && clients="$("${tmux_cmd[@]}" list-clients -F '#{client_tty}' 2>/dev/null || true)"
     if [ -n "$clients" ]; then
+      attached_ttys="$clients"
       while IFS= read -r c; do
-        [ -n "$c" ] && "$TMUX_BIN" switch-client -c "$c" -t "$tmux_target" 2>/dev/null || true
+        [ -n "$c" ] && "${tmux_cmd[@]}" switch-client -c "$c" -t "$tmux_target" 2>/dev/null || true
       done <<< "$clients"
-      "$TMUX_BIN" select-window -t "$tmux_target" 2>/dev/null || true
-      "$TMUX_BIN" select-pane -t "$tmux_target" 2>/dev/null || true
+      "${tmux_cmd[@]}" select-window -t "$tmux_target" 2>/dev/null || true
+      "${tmux_cmd[@]}" select-pane -t "$tmux_target" 2>/dev/null || true
       tmux_handled=1
     else
-      # Tmux session is detached: attach in a foreground Termux session
-      "$TMUX_BIN" select-window -t "$tmux_target" 2>/dev/null || true
-      "$TMUX_BIN" select-pane -t "$tmux_target" 2>/dev/null || true
+      # Tmux session is detached: attach in a foreground Termux session using the exact socket
+      "${tmux_cmd[@]}" select-window -t "$tmux_target" 2>/dev/null || true
+      "${tmux_cmd[@]}" select-pane -t "$tmux_target" 2>/dev/null || true
+      attach_args="attach-session,-t,$tmux_sess"
+      if [ -n "$tmux_socket" ] && [ -S "$tmux_socket" ]; then
+        attach_args="-S,$tmux_socket,attach-session,-t,$tmux_sess"
+      fi
       "$AM" startservice --user 0 \
         -n com.termux/.app.TermuxService \
         -a com.termux.service_execute \
         -d "file://$TMUX_BIN" \
-        --esa com.termux.execute.arguments "attach-session,-t,$tmux_sess" \
+        --esa com.termux.execute.arguments "$attach_args" \
         --ez com.termux.execute.background false >/dev/null 2>&1 || true
       tmux_handled=1
     fi
@@ -94,6 +230,12 @@ if [[ "$nid" == agy-* && "$conv_id" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$tmux_handled" 
     --ez com.termux.execute.background false >/dev/null 2>&1 || true
 fi
 
+# Identify the Termux tab to focus once Termux comes to the foreground
+agent_kind="${nid%%-*}"
+if [ -n "$attached_ttys" ] || [ "$tmux_handled" -eq 0 ]; then
+  target_tab_key="$(find_tab_key "$attached_ttys" "$agent_kind" "$cwd")"
+fi
+
 # 3. Bring Termux foreground activity to the front (requires "Display over other apps" on Android 10+)
 am_out="$("$AM" start --check-draw-over-apps-permission --user 0 \
   -a android.intent.action.MAIN \
@@ -104,7 +246,6 @@ am_rc=$?
 
 if [ "$am_rc" -ne 0 ]; then
   log_line "am_err rc=$am_rc msg=$(printf '%s' "$am_out" | head -n 1)"
-  # Fallback attempt without pre-check
   "$AM" start --user 0 \
     -a android.intent.action.MAIN \
     -c android.intent.category.LAUNCHER \
@@ -115,6 +256,31 @@ if [ "$am_rc" -ne 0 ]; then
   fi
 fi
 
-# 4. Dismiss the tapped notification
+# 4. Jump straight to the exact Termux tab via PhoneAgents' ADB switcher when available
+if [ -n "$target_tab_key" ] && [ -f "$PHONE_AGENTS/terminals.py" ] && [ -x "$PYTHON" ]; then
+  "$PYTHON" - "$PHONE_AGENTS" "$target_tab_key" <<'PY' >/dev/null 2>&1 || true
+import os, sys
+from pathlib import Path
+
+pa, key = sys.argv[1], sys.argv[2]
+sys.path.insert(0, pa)
+import terminals
+
+if not os.getenv('TERMUX_APP_PID'):
+    for item in Path('/proc').iterdir():
+        if not item.name.isdigit():
+            continue
+        try:
+            if (item / 'cmdline').read_bytes().split(b'\0', 1)[0] == b'com.termux':
+                os.environ['TERMUX_APP_PID'] = item.name
+                break
+        except OSError:
+            continue
+
+terminals.jump(key)
+PY
+fi
+
+# 5. Dismiss the tapped notification
 "$PREFIX/bin/termux-notification-remove" "$nid" >/dev/null 2>&1 || true
 exit 0

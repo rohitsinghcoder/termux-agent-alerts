@@ -5,6 +5,11 @@ codex_bin=/data/data/com.termux/files/usr/bin/codex
 hook="$HOME/.local/bin/agy-notify"
 flag="notify=[\"$hook\",\"codex\"]"
 stamp="$HOME/.cache/agy-notify/codex-checked"
+case "${1:-}" in
+  app-server|mcp|features|--version|-V|--help|-h)
+    exec "$codex_bin" "$@"
+    ;;
+esac
 if [[ -x "$hook" ]]; then
   if [[ ! -f "$stamp" || "$codex_bin" -nt "$stamp" || "$0" -nt "$stamp" ]]; then
     if ! "$codex_bin" -c "$flag" features list >/dev/null 2>&1; then

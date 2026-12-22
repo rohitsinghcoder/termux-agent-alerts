@@ -15,6 +15,7 @@ HOME = Path.home()
 BIN = HOME / ".local/bin"
 CACHE = HOME / ".cache/agy-notify"
 MUTE = CACHE / "all-muted"
+CODEX_ALWAYS = CACHE / "codex-always"
 STATE_DEX = HOME / ".local/lib/agy-termux-state.dex"
 NAMES = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude Code"}
 CHANNEL = "agy_alerts"
@@ -115,24 +116,38 @@ def summary(raw, *, completion=False):
     return truncate(first, 160)
 
 
-def lookup_conv_title(home: str, cid: str) -> str:
+def lookup_conv_info(home: str, cid: str) -> tuple[str, bool]:
+    """Return (title, is_subagent) for an Antigravity conversation ID."""
     if not cid:
-        return ""
+        return "", False
     db_path = os.path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
     if not os.path.isfile(db_path):
-        return ""
+        return "", False
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
         try:
             row = conn.execute(
-                "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
+                "SELECT title, parent_conversation_id, nesting_depth "
+                "FROM conversation_summaries WHERE conversation_id = ?",
                 (cid,),
             ).fetchone()
-            return (row[0] or "").strip() if row else ""
+            if row:
+                title = (row[0] or "").strip()
+                is_sub = bool((row[1] or "").strip()) or int(row[2] or 0) > 0
+                return title, is_sub
+            parent = conn.execute(
+                "SELECT 1 FROM conversation_parents WHERE conversation_id = ?",
+                (cid,),
+            ).fetchone()
+            return "", bool(parent)
         finally:
             conn.close()
     except Exception:
-        return ""
+        return "", False
+
+
+def lookup_conv_title(home: str, cid: str) -> str:
+    return lookup_conv_info(home, cid)[0]
 
 
 def read_latest_reply(tpath: str) -> str:
@@ -171,13 +186,42 @@ def read_latest_reply(tpath: str) -> str:
     return ""
 
 
+def codex_reply(body, cid):
+    """Drop background title jobs before they can post or consume a cooldown."""
+    value = re.sub(r"^```(?:json)?\s*|\s*```$", "", body, flags=re.I)
+    array = value.startswith("[") and value.endswith("]") and "](" not in value
+    if not (value.startswith("{") or array):
+        return body
+    try:
+        obj = json.loads(value)
+    except (ValueError, RecursionError):
+        return ""
+    if isinstance(obj, dict):
+        if set(obj) == {"title"} and isinstance(obj["title"], str):
+            # Background title jobs have a separate ephemeral thread. A saved
+            # user chat can also legitimately ask for a JSON title. Check only
+            # filenames, never the prompts or contents of session logs.
+            sessions = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "sessions"
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", cid) and any(
+                    sessions.glob(f"*/*/*/rollout-*-{cid}.jsonl")):
+                return text(obj["title"])
+            return None
+        for key in ("summary", "result", "message", "answer"):
+            if text(obj.get(key)):
+                return text(obj[key])
+    return ""  # Don't put raw structured data on the lock screen.
+
+
 def normalize(agent, data):
     """Map only the three supported event formats. Ignore unknown events."""
     if agent == "codex":
         if data.get("type") != "agent-turn-complete":
             return
         cid = text(data.get("thread-id"))
-        body = text(data.get("last-assistant-message"))
+        body = codex_reply(text(data.get("last-assistant-message")), cid)
+        if body is None:
+            log("ignored codex title")
+            return
         kind = "done"
     elif agent == "claude":
         if data.get("agent_id"):
@@ -187,6 +231,8 @@ def normalize(agent, data):
                 "StopFailure": "error"}.get(data.get("hook_event_name"))
         body = text(data.get("last_assistant_message")) or text(data.get("error_details"))
     else:
+        if text(data.get("parentConversationId")) or text(data.get("parent_conversation_id")):
+            return
         cid = text(data.get("conversationId"))
         event = data.get("hookEventName")
         body = ""
@@ -216,7 +262,9 @@ def normalize(agent, data):
         return
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", cid):
         cid = ""
+    turn = text(data.get("turn-id")) if agent == "codex" else ""
     return dict(agent=agent, cid=cid, kind=kind, body=body, cwd=text(data.get("cwd")),
+                turn=turn if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", turn) else "",
                 transcript=text(data.get("transcriptPath")) if agent == "agy" else "")
 
 
@@ -247,6 +295,9 @@ def card(event):
     if elapsed and kind != "ask":
         title += " · " + duration(elapsed)
     body = summary(event["body"], completion=kind == "done") or fallback
+    if agent == "codex":
+        title = "Codex finished" + (" · " + truncate(label, 26) if label else "")
+        return title, truncate(body, 112), icon, vibration
     if label and label.casefold() not in body.casefold():
         body += "\n" + label
     return title, body, icon, vibration
@@ -256,7 +307,11 @@ def enrich_agy(event):
     cid = event["cid"]
     if not cid:
         return
-    event["label"] = lookup_conv_title(str(HOME), cid)
+    title, is_sub = lookup_conv_info(str(HOME), cid)
+    if is_sub:
+        event["subagent"] = True
+        return
+    event["label"] = title
     if event["kind"] != "done":
         return
     path = event["transcript"] or HOME / ".gemini/antigravity-cli/brain" / cid / ".system_generated/logs/transcript.jsonl"
@@ -302,13 +357,20 @@ def api(command, *args):
 def post(event, nid):
     title, body, icon, vibration = card(event)
     focus = f"{BIN}/agy-focus {nid}"
-    button = {"ask": "Answer", "error": "Review"}.get(event["kind"], "Open Termux")
+    codex = event["agent"] == "codex"
+    button = "Open" if codex else {"ask": "Answer", "error": "Review"}.get(event["kind"], "Open Termux")
     args = ["--id", nid, "--channel", CHANNEL, "--group", event["agent"],
             "--title", title, "--content", body, "--priority", "high", "--sound",
             "--vibrate", vibration, "--icon", icon, "--action", focus,
             "--button1", button, "--button1-action", focus]
-    args += ["--button2", "Mute chat 30m", "--button2-action", f"{BIN}/agent-alerts snooze {nid}"]
-    api("termux-notification", *args)
+    args += ["--button2", "Mute 30 min" if codex else "Mute chat 30m", "--button2-action", f"{BIN}/agent-alerts snooze {nid}"]
+    try:
+        api("termux-notification", *args)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # A cold Termux:API service may time out. Reuse the same Android ID.
+        log("retry " + event["agent"])
+        time.sleep(.4)
+        api("termux-notification", *args)
     log(f"sent {event['agent']} {event['kind']}")
 
 
@@ -317,8 +379,12 @@ def deliver(event, nid, stamp):
     meta = CACHE / f"notif-{nid}.json"
     if agent == "agy" and kind not in ("cancel", "short"):
         enrich_agy(event)
+        if event.get("subagent"):
+            log("ignored agy subagent")
+            return
     skip = kind in ("cancel", "short") or muted(nid)
-    if not skip and os.environ.get("AGY_NOTIFY_FORCE") != "1":
+    always = agent == "codex" and CODEX_ALWAYS.exists()
+    if not skip and not always and os.environ.get("AGY_NOTIFY_FORCE") != "1":
         state = get_termux_visibility()
         if state.get("viewing"):
             log(f"foreground {agent} {kind} suppressed")
@@ -336,9 +402,13 @@ def deliver(event, nid, stamp):
                 meta.unlink(missing_ok=True)
             return
         pane = os.environ.get("TMUX_PANE", "")
+        tmux_sock = os.environ.get("TMUX", "").split(",", 1)[0]
+        if not (tmux_sock.startswith("/") and "\n" not in tmux_sock and "\0" not in tmux_sock):
+            tmux_sock = ""
         metadata = dict(kind=kind, conv_id=event["cid"] if agent == "agy" else "",
                         cwd=event["cwd"], agy_pid=event["pid"],
-                        tmux_target=pane if re.fullmatch(r"%\d+", pane) else "")
+                        tmux_target=pane if re.fullmatch(r"%\d+", pane) else "",
+                        tmux_socket=tmux_sock)
         temp = meta.with_suffix(".tmp")
         temp.write_text(json.dumps(metadata))
         temp.replace(meta)
@@ -379,7 +449,7 @@ def detached_delivery(event, nid, now):
     kind = event["kind"]
     os.setsid()
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    signal.alarm(18)
+    signal.alarm(22)
     with open(os.devnull, "r+") as devnull:
         for fd in (0, 1, 2):
             os.dup2(devnull.fileno(), fd)
@@ -390,11 +460,17 @@ def detached_delivery(event, nid, now):
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
         previous = f.read().split()
-        if len(previous) == 2:
+        turn = event["turn"]
+        if len(previous) >= 2:
             age = now - float(previous[1])
-            if age < 0 or (previous[0] == kind and age < int(os.getenv("AGY_NOTIFY_COOLDOWN_SEC", "3"))):
+            if age < 0:
                 return
-        event["token"] = f"{kind} {now}"
+            if turn and len(previous) == 3:
+                if previous[2] == turn:
+                    return
+            elif previous[0] == kind and age < int(os.getenv("AGY_NOTIFY_COOLDOWN_SEC", "3")):
+                return
+        event["token"] = f"{kind} {now}" + (f" {turn}" if turn else "")
         f.truncate(0)
         f.write(event["token"])
     deliver(event, nid, stamp)
@@ -434,6 +510,7 @@ def check():
     results["Foreground detection"] = state.get("termux_importance", -1) > 0
     for name, ok in results.items():
         print(("OK    " if ok else "CHECK ") + name)
+    print("Codex alerts even while visible" if CODEX_ALWAYS.exists() else "Codex alerts when away")
     print("Alerts muted" if MUTE.exists() else "Alerts enabled")
     if (HOME / ".cache/agy-notify-mute").exists():
         print("Antigravity muted")
@@ -447,7 +524,13 @@ def check():
 def control(args):
     if args == ["check"]:
         return check()
-    if args == ["mute"]:
+    if args == ["codex", "always"]:
+        CODEX_ALWAYS.touch()
+        print("Codex alerts even while visible")
+    elif args == ["codex", "away"]:
+        CODEX_ALWAYS.unlink(missing_ok=True)
+        print("Codex alerts when away")
+    elif args == ["mute"]:
         MUTE.touch()
         print("All agent alerts muted")
     elif args == ["unmute"]:
@@ -460,12 +543,15 @@ def control(args):
         (CACHE / ("mute-" + args[1])).touch()
         api("termux-notification-remove", args[1])
         api("termux-toast", "Chat muted for 30 minutes")
+    elif args == ["preview", "codex"]:
+        post(dict(agent="codex", kind="done", cwd="", label="Preview",
+                  body="Tests passed. Your update is ready to install."), "codex-preview-standalone")
     elif args == ["preview"]:
         post(dict(agent="agy", kind="done", cwd="", elapsed=162,
                   body="Preview · Your reply will appear here.", label="Termux notifications"),
              "agy-preview-standalone")
     else:
-        print("Usage: agent-alerts check | mute | unmute | preview")
+        print("Usage: agent-alerts check | mute | unmute | preview [codex] | codex always|away")
         return 1
     return 0
 

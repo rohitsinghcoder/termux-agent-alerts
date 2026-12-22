@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import runpy
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -23,7 +24,7 @@ class Alerts(unittest.TestCase):
         def fake_api(*args):
             with self.out.open("a") as f:
                 f.write(json.dumps(args) + "\n")
-        mocks = patch.dict(m, HOME=root, CACHE=root, MUTE=root/"mute",
+        mocks = patch.dict(m, HOME=root, CACHE=root, MUTE=root/"mute", CODEX_ALWAYS=root/"always",
                            get_termux_visibility=state, api=fake_api)
         mocks.start()
         self.addCleanup(mocks.stop)
@@ -60,9 +61,54 @@ class Alerts(unittest.TestCase):
             self.assertIn("--vibrate", args)
             self.assertIn("--sound", args)
             self.assertNotIn("--image-path", args)
-            self.assertIn("Mute chat 30m", args)
+            self.assertIn("Mute 30 min" if args[2].startswith("codex-") else "Mute chat 30m", args)
             self.assertIn("agy_alerts", args)
         self.assertNotEqual(calls[1][2], calls[2][2])
+
+    def test_codex_title_is_not_a_completion(self):
+        for body in ('{"title":"Schedule a timer"}', '```json\n{"title": "Calendar"}\n```'):
+            self.trigger("codex", {**self.codex, "last-assistant-message": body})
+        self.assertFalse(self.calls())
+        self.assertFalse(list(self.root.glob("last-*")))
+        self.trigger("codex", {**self.codex, "cwd":"/src/Pinned",
+                               "last-assistant-message":'{"result":"Updated **Pinned**."}'})
+        args, = self.calls()
+        self.assertIn("Codex finished · Pinned", args)
+        self.assertIn("Updated Pinned.", args)
+        self.assertIn("Open", args)
+
+    def test_codex_title_in_saved_chat(self):
+        directory = self.root / "sessions/2026/12/19"
+        directory.mkdir(parents=True)
+        (directory / "rollout-test-01923456-1.jsonl").touch()
+        with patch.dict(os.environ, CODEX_HOME=str(self.root)):
+            self.trigger("codex", {**self.codex, "last-assistant-message":'{"title":"Real answer"}'})
+        self.assertIn("Real answer", self.calls()[0])
+
+    def test_codex_turns(self):
+        for turn in ("abc", "abc", "def"):
+            self.trigger("codex", {**self.codex, "turn-id":turn})
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_codex_visible_and_mute(self):
+        self.state.touch()
+        m["control"](["codex", "always"])
+        self.trigger("codex", {**self.codex, "turn-id":"one"})
+        self.trigger("claude", self.claude)
+        m["MUTE"].touch()
+        self.trigger("codex", {**self.codex, "turn-id":"two"})
+        m["MUTE"].unlink()
+        m["control"](["codex", "away"])
+        self.trigger("codex", {**self.codex, "turn-id":"three"})
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_one_retry(self):
+        from unittest.mock import Mock
+        api = Mock(side_effect=[subprocess.TimeoutExpired("termux-notification",6), None])
+        with patch.dict(m, api=api):
+            m["post"](m["normalize"]("codex", self.codex), "codex-123")
+        self.assertEqual(api.call_count, 2)
+        self.assertEqual(api.call_args_list[0], api.call_args_list[1])
 
     def test_viewing(self):
         self.state.touch()
@@ -124,6 +170,29 @@ class Alerts(unittest.TestCase):
         self.trigger("agy", dict(self.agy,lastUserInput="unpublished prompt"))
         self.assertIn("Your reply is ready.", self.calls()[0])
         self.assertNotIn("unpublished prompt",str(self.calls()))
+
+    def test_agy_subagent_suppressed_and_tmux_socket_saved(self):
+        import sqlite3
+        db = self.root / ".gemini/antigravity-cli/conversation_summaries.db"
+        db.parent.mkdir(parents=True)
+        con = sqlite3.connect(db)
+        try:
+            con.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, parent_conversation_id TEXT, nesting_depth INTEGER)")
+            con.execute("CREATE TABLE conversation_parents (conversation_id TEXT, parent_id TEXT)")
+            con.execute("INSERT INTO conversation_summaries VALUES ('sub-1', '', 'parent-1', 1)")
+            con.execute("INSERT INTO conversation_summaries VALUES ('main-1', 'Main Chat', '', 0)")
+            con.commit()
+        finally:
+            con.close()
+        self.trigger("agy", dict(self.agy, conversationId="sub-1"))
+        self.trigger("agy", dict(self.agy, conversationId="sub-2", parentConversationId="parent-1"))
+        self.assertFalse(self.calls())
+        with patch.dict(os.environ, TMUX="/data/data/com.termux/files/usr/var/run/tmux-10519/phone-agents,20150,0", TMUX_PANE="%4"):
+            self.trigger("agy", dict(self.agy, conversationId="main-1"))
+        self.assertEqual(len(self.calls()), 1)
+        meta = json.loads((self.root / "notif-agy-main-1.json").read_text())
+        self.assertEqual(meta["tmux_target"], "%4")
+        self.assertEqual(meta["tmux_socket"], "/data/data/com.termux/files/usr/var/run/tmux-10519/phone-agents")
 
 if __name__ == "__main__":
     unittest.main()
