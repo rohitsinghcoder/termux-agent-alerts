@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/rohitsinghcoder/termux-agent-alerts)](https://github.com/rohitsinghcoder/termux-agent-alerts/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Get an Android notification when **Antigravity, Codex CLI or Claude Code** finishes a turn in Termux. Switch apps or lock the phone while the agent works. Keep watching Termux and the alerts stay quiet.
+Get an Android notification when **Antigravity, Codex CLI or Claude Code** finishes a turn in Termux. Switch apps or lock the phone while the agent works. Alerts stay quiet while Termux is visible by default. Use `agent-alerts codex always` to receive Codex replies in any app, including Termux.
 
 > **Antigravity · Done · 2m 42s**<br>
 > All 14 tests passed. The release build is ready.<br>
@@ -22,7 +22,7 @@ Each chat has one notification. A result replaces a pending question, repeated e
 | Codex (`codex`) | Done | No start event | [External notify command](https://developers.openai.com/codex/config-advanced/#notifications) |
 | Claude Code (`claude`) | Done, failure | When timed | [UserPromptSubmit, Stop and StopFailure](https://code.claude.com/docs/en/hooks) |
 
-Antigravity skips manual cancellations and waits for an idle completion. Timed completions under five seconds are quiet by default. Codex sends its final reply without a start time.
+Antigravity skips manual cancellations and waits for an idle completion. Timed completions under five seconds are quiet by default. Codex sends its final reply without a start time. The worker ignores title-only JSON from background title generation and uses the turn ID to distinguish separate replies arriving close together. For title-only JSON it checks local session filenames to recognize saved chats. An ephemeral chat returning just a JSON title is also filtered.
 
 ## Install on Android
 
@@ -56,7 +56,8 @@ The preview sends one sample even when Termux is visible. To test a real complet
 | `agent-alerts mute` | Pause all three agents |
 | `agent-alerts unmute` | Clear global and per-chat mutes, including the old AGY mute |
 | `agent-alerts check` | Inspect hook settings, the Codex launch option and foreground detection |
-| `agent-alerts preview` | Send a sample to the Android channel |
+| `agent-alerts preview` or `agent-alerts preview codex` | Send a sample to the Android channel |
+| `agent-alerts codex always` or `agent-alerts codex away` | Show Codex alerts even while visible or restore the default. Mutes still apply. |
 
 To tune timing, export `AGY_NOTIFY_MIN_SEC=0` to include short timed turns or `AGY_NOTIFY_COOLDOWN_SEC=5` to extend duplicate filtering from three seconds to five. Launch the CLI from that shell.
 
@@ -64,14 +65,14 @@ To tune timing, export `AGY_NOTIFY_MIN_SEC=0` to include short timed turns or `A
 
 - The installer writes scripts under `~/.local/bin` and `~/.local/lib` and creates the `agy_alerts` notification channel.
 - Antigravity uses `~/.gemini/config/hooks.json`. Claude Code uses `~/.claude/settings.json`. Existing unrelated hooks are preserved.
-- The installer adds the local bin directory to `.bashrc`, `.profile` and `.zshrc` where needed. For Codex it adds a `codex` alias that calls `codex-alerts`. This takes precedence over an earlier alias. The wrapper expects `$PREFIX/bin/codex` and probes its notification option after binary updates. If that probe fails, it starts Codex normally with a warning. Calling the binary directly bypasses alerts.
+- The installer adds the local bin directory to `.bashrc`, `.profile` and `.zshrc` where needed. For Codex it adds a `codex` alias that calls `codex-alerts`. This takes precedence over an earlier alias. If available, the installer also places the wrapper at `~/.local/bin/codex` for shells that skip aliases. It leaves any existing launcher there in place. The wrapper expects `$PREFIX/bin/codex` and probes its notification option after binary updates. If that probe fails, it starts Codex normally with a warning. Calling the binary directly bypasses alerts.
 - Original files are backed up privately under `~/.local/state/termux-agent-alerts/before/`. These backups may contain sensitive settings. Keep them off GitHub.
 
 ### Privacy and device behavior
 
 The worker formats replies locally. It uses the Antigravity transcript and title database or the reply supplied by Codex or Claude Code. The scripts do not send conversation data to a remote service. **Reply text and project names can appear on the lock screen.** Adjust Android's notification privacy settings to suit your phone.
 
-The cache at `~/.cache/agy-notify/` contains timing files, chat identifiers, working directories and tap targets. The foreground helper queries Android screen, keyguard and process state using reflection. On some Android builds those calls may be restricted. If visibility is unknown the worker can still send an alert. Any visible, unlocked Termux pane suppresses normal alerts.
+The cache at `~/.cache/agy-notify/` contains timing files, chat identifiers, working directories and tap targets. The foreground helper queries Android screen, keyguard and process state using reflection. On some Android builds those calls may be restricted. If visibility is unknown the worker can still send an alert. Any visible, unlocked Termux pane suppresses normal alerts unless Codex is set to always notify.
 
 Tap handling can switch attached tmux clients to the saved pane. For a closed Antigravity session it can resume the chat if no other `agy` process is running. Outside tmux, Codex and Claude Code open the current Termux terminal. Android may require permission for Termux to display over other apps.
 

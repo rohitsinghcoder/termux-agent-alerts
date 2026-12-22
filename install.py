@@ -63,6 +63,12 @@ def plan(agents):
     for name in ("agy-notify", "agy-focus", "agent-alerts", "codex-alerts"):
         if name != "codex-alerts" or "codex" in agents:
             files[f".local/bin/{name}"] = ((ROOT / "bin" / name).read_bytes(), 0o700)
+    # A shell alias alone misses non-interactive shells and tmux launchers.
+    if "codex" in agents:
+        shim = ".local/bin/codex"
+        wrapper = files[".local/bin/codex-alerts"]
+        if not (HOME / shim).exists() or shim in load_json(MANIFEST).get("files", {}):
+            files[shim] = wrapper
     files[".local/lib/agy-notify-worker.py"] = ((ROOT / "lib/agy-notify-worker.py").read_bytes(), 0o700)
     files[".local/lib/agy-termux-state.dex"] = ((ROOT / "android/agy-termux-state.dex").read_bytes(), 0o400)
 

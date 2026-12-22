@@ -37,12 +37,21 @@ class Installer(unittest.TestCase):
         self.apply()
         self.assertEqual(len(json.loads(self.claude.read_text())["hooks"]["Stop"]), 2)
         self.assertEqual(self.rc.read_text().count("alias codex="), 1)
+        self.assertEqual((self.home / ".local/bin/codex").read_bytes(),
+                         (self.home / ".local/bin/codex-alerts").read_bytes())
         self.assertEqual((self.home / ".local/lib/agy-termux-state.dex").stat().st_mode & 0o777, 0o400)
         with redirect_stdout(StringIO()):
             install.uninstall()
         self.assertEqual(self.claude.read_text(), self.original)
         self.assertEqual(self.rc.read_text(), "alias somecommand='ls'\n")
         self.assertFalse((self.home / ".gemini/config/hooks.json").exists())
+
+    def test_existing_codex_is_preserved(self):
+        path = self.home / ".local/bin/codex"
+        path.parent.mkdir(parents=True)
+        path.write_text("existing launcher")
+        self.apply()
+        self.assertEqual(path.read_text(), "existing launcher")
 
     def test_selected(self):
         self.apply(["agy"])
