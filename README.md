@@ -7,20 +7,34 @@
 Get an Android notification when **Antigravity, Codex CLI or Claude Code** finishes a turn in Termux. Switch apps or lock the phone while the agent works. Alerts stay quiet while Termux is visible by default. Use `agent-alerts codex always` to receive Codex replies in any app, including Termux.
 
 <p align="center">
-  <img src="docs/screens/cover.webp" width="820" alt="Agent notifications in Android">
+  <img src="docs/screens/cover.webp" width="720" alt="Android notification previews for Antigravity and Codex alerts sent from Termux">
 </p>
 
-The built-in previews show how a reply looks in the notification shade. Run `agent-alerts preview` or `agent-alerts preview codex` to see one on your device.
+The built-in previews show how a reply looks in the notification shade, alongside the on-device Termux integration check. Run `agent-alerts preview` or `agent-alerts preview codex` to see one on your device. Click any screenshot to view it full size.
 
-<details>
-<summary>View 3 screenshots</summary>
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/screens/agy-alert.webp"><img src="docs/screens/agy-alert.webp" width="400" alt="Android notification preview for Antigravity showing Done, 2m 42s elapsed time, preview reply text, and Open Termux and Mute chat 30m actions"></a>
+      <br>
+      <sub>Antigravity preview (<code>agent-alerts preview</code>)</sub>
+    </td>
+    <td align="center">
+      <a href="docs/screens/codex-alert.webp"><img src="docs/screens/codex-alert.webp" width="400" alt="Android notification preview for Codex showing Codex finished, sample reply text, and Open and Mute 30 min actions"></a>
+      <br>
+      <sub>Codex preview (<code>agent-alerts preview codex</code>)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="docs/screens/alerts-check.webp"><img src="docs/screens/alerts-check.webp" width="540" alt="Termux terminal output of agent-alerts check showing OK status for Antigravity, Claude Code, Codex, Termux commands, and foreground detection, followed by agent-alerts preview codex"></a>
+      <br>
+      <sub>Termux integration checks and preview command (<code>agent-alerts check</code>)</sub>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="docs/screens/agy-alert.webp"><img src="docs/screens/agy-alert.webp" width="92%" alt="Antigravity preview"></a>
-  <a href="docs/screens/codex-alert.webp"><img src="docs/screens/codex-alert.webp" width="92%" alt="Codex preview"></a>
-  <a href="docs/screens/alerts-check.webp"><img src="docs/screens/alerts-check.webp" width="92%" alt="Integration check and preview command"></a>
-</p>
-</details>
+[View Termux Agent Alerts in the portfolio ↗](https://rohit-singh-dev.vercel.app/#project/termux-agent-alerts)
 
 Each chat has one notification. A result replaces a pending question, repeated events are filtered, and each chat has its own 30-minute mute. Sound and vibration follow your Android channel settings.
 
