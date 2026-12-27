@@ -6,11 +6,21 @@
 
 Get an Android notification when **Antigravity, Codex CLI or Claude Code** finishes a turn in Termux. Switch apps or lock the phone while the agent works. Alerts stay quiet while Termux is visible by default. Use `agent-alerts codex always` to receive Codex replies in any app, including Termux.
 
-> **Antigravity · Done · 2m 42s**<br>
-> All 14 tests passed. The release build is ready.<br>
-> Mobile dashboard
->
-> `Open Termux`　 `Mute chat 30m`
+<p align="center">
+  <img src="docs/screens/cover.webp" width="820" alt="Agent notifications in Android">
+</p>
+
+The built-in previews show how a reply looks in the notification shade. Run `agent-alerts preview` or `agent-alerts preview codex` to see one on your device.
+
+<details>
+<summary>View 3 screenshots</summary>
+
+<p align="center">
+  <a href="docs/screens/agy-alert.webp"><img src="docs/screens/agy-alert.webp" width="92%" alt="Antigravity preview"></a>
+  <a href="docs/screens/codex-alert.webp"><img src="docs/screens/codex-alert.webp" width="92%" alt="Codex preview"></a>
+  <a href="docs/screens/alerts-check.webp"><img src="docs/screens/alerts-check.webp" width="92%" alt="Integration check and preview command"></a>
+</p>
+</details>
 
 Each chat has one notification. A result replaces a pending question, repeated events are filtered, and each chat has its own 30-minute mute. Sound and vibration follow your Android channel settings.
 
